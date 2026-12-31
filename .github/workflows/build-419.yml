@@ -186,7 +186,7 @@ jobs:
         working-directory: kernel-src
         run: |
           set -eux
-          BASE="https://raw.githubusercontent.com/aosp-mirror/kernel_common/android-4.19-stable"
+          BASE="https://raw.githubusercontent.com/aosp-mirror/kernel_common/deprecated/android-4.19-stable"
           for f in \
             arch/arm64/kernel/vdso/Makefile \
             arch/arm64/kernel/vdso/vdso.lds.S \
