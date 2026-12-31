@@ -188,16 +188,13 @@ jobs:
           set -eux
           BASE="https://raw.githubusercontent.com/aosp-mirror/kernel_common/deprecated/android-4.19-stable"
           for f in \
-            arch/arm64/kernel/vdso/Makefile \
+            arch/arm64/kernel/vdso/vdso.S \
             arch/arm64/kernel/vdso/vdso.lds.S \
             arch/arm64/kernel/vdso/note.S \
-            arch/arm64/kernel/vdso/vgettimeofday.c \
-            arch/arm64/kernel/vdso/gen_vdso_offsets.sh \
-            arch/arm64/kernel/vdso32/Makefile \
-            arch/arm64/kernel/vdso32/note.S \
-            arch/arm64/kernel/vdso32/vdso.lds.S \
-            arch/arm64/kernel/vdso32/vgettimeofday.c \
-            arch/arm64/kernel/vdso32/gen_vdso32_offsets.sh
+            arch/arm64/kernel/vdso/sigreturn.S \
+            arch/arm64/kernel/vdso32/vdso.S \
+            arch/arm64/kernel/vdso32/sigreturn.S \
+            arch/arm64/kernel/vdso32/vdso.lds.S
           do
             if [ ! -f "$f" ]; then
               mkdir -p "$(dirname "$f")"
