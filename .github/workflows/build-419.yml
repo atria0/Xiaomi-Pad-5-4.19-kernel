@@ -3,6 +3,14 @@ name: Build 4.19 Kernel with Proton Clang (nabu)
 on:
   workflow_dispatch:
     inputs:
+      repo_url:
+        description: '内核源码仓库 URL'
+        required: true
+        default: 'https://github.com/atria0/Xiaomi-Pad-5-4.19-kernel.git'
+      repo_ref:
+        description: '要克隆的分支/标签/commit，留空则使用当前触发分支'
+        required: false
+        default: ''
       defconfig:
         description: 'defconfig 文件名（位于 arch/arm64/configs/）'
         required: true
@@ -16,7 +24,7 @@ on:
         required: true
         default: 'master'
       extra_kcflags:
-        description: '额外 KCFLAGS，默认用 -Wno-error 兜底'
+        description: '额外 KCFLAGS，默认 -Wno-error 兜底'
         required: false
         default: '-Wno-error'
       localversion:
@@ -51,8 +59,8 @@ permissions:
   contents: write
 
 env:
-  ARCH: arm64
-  OUT_DIR: out
+  REPO_URL: ${{ github.event.inputs.repo_url || 'https://github.com/atria0/Xiaomi-Pad-5-4.19-kernel.git' }}
+  REPO_REF: ${{ github.event.inputs.repo_ref || github.ref_name }}
   DEFCONFIG: ${{ github.event.inputs.defconfig || 'nabu_defconfig' }}
   PROTON_CLANG_REPO: ${{ github.event.inputs.proton_clang_repo || 'https://github.com/kdrag0n/proton-clang.git' }}
   PROTON_CLANG_REF: ${{ github.event.inputs.proton_clang_ref || 'master' }}
@@ -67,6 +75,26 @@ jobs:
     timeout-minutes: 360
 
     steps:
+      - name: Clone kernel source
+        run: |
+          set -euo pipefail
+          rm -rf kernel-src
+          echo "Cloning kernel source..."
+          echo "REPO_REF=${REPO_REF}"
+          if [ -n "${REPO_REF}" ]; then
+            git clone --depth 1 --branch "${REPO_REF}" "${REPO_URL}" kernel-src
+          else
+            git clone --depth 1 "${REPO_URL}" kernel-src
+          fi
+          cd kernel-src
+          git log --oneline -1
+          echo "--- branch ---"
+          git branch --show-current || true
+          echo "--- arch/arm64/configs ---"
+          ls -la arch/arm64/configs/ || true
+          echo "--- find nabu defconfig ---"
+          find . -maxdepth 6 -name '*nabu*defconfig*' || true
+
       - name: Install build dependencies
         run: |
           set -eux
@@ -76,7 +104,6 @@ jobs:
             zip unzip cpio python3 python3-pip \
             git curl ca-certificates \
             binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
-          # Proton Clang 在部分 runner 上可能依赖 libtinfo5；没有就忽略
           sudo apt-get install -y libtinfo5 || true
 
       - name: Cache Proton Clang
@@ -107,27 +134,30 @@ jobs:
           clang --version
           which ld.lld || true
           ld.lld --version || true
-          echo "--- defconfigs ---"
-          ls -1 arch/arm64/configs/ | head -80
 
-      - name: Verify defconfig exists
+      - name: Show defconfig status
+        working-directory: kernel-src
         run: |
           set -eux
-          if [ ! -f "arch/arm64/configs/${DEFCONFIG}" ]; then
-            echo "ERROR: arch/arm64/configs/${DEFCONFIG} 不存在"
-            echo "可用的 defconfig："
-            ls -1 arch/arm64/configs/ || true
-            exit 1
+          echo "DEFCONFIG=${DEFCONFIG}"
+          ls -la arch/arm64/configs/ || true
+          if [ -f "arch/arm64/configs/${DEFCONFIG}" ]; then
+            echo "defconfig found: arch/arm64/configs/${DEFCONFIG}"
+          else
+            echo "defconfig NOT found: arch/arm64/configs/${DEFCONFIG}"
+            echo "以下为可用 defconfig："
+            find . -maxdepth 6 -name '*defconfig*' | head -80 || true
           fi
 
       - name: Configure kernel
+        working-directory: kernel-src
         run: |
           set -eux
           export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
 
           MAKE_ARGS=(
             ARCH=arm64
-            O=${OUT_DIR}
+            O=out
             CC=clang
             CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
@@ -144,6 +174,7 @@ jobs:
           make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
 
       - name: Build Image.gz
+        working-directory: kernel-src
         run: |
           set -eux
           export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
@@ -155,7 +186,7 @@ jobs:
 
           MAKE_ARGS=(
             ARCH=arm64
-            O=${OUT_DIR}
+            O=out
             CC=clang
             CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
@@ -176,6 +207,7 @@ jobs:
             Image.gz
 
       - name: Build DTBs (optional, non-blocking)
+        working-directory: kernel-src
         run: |
           set -eux
           export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
@@ -187,7 +219,7 @@ jobs:
 
           MAKE_ARGS=(
             ARCH=arm64
-            O=${OUT_DIR}
+            O=out
             CC=clang
             CLANG_TRIPLE=aarch64-linux-gnu-
             CROSS_COMPILE=aarch64-linux-gnu-
@@ -204,18 +236,19 @@ jobs:
           make "${MAKE_ARGS[@]}" -j"${JOBS}" dtbs || true
 
       - name: Collect artifacts
+        working-directory: kernel-src
         run: |
           set -eux
           mkdir -p artifacts
 
-          test -f "${OUT_DIR}/arch/arm64/boot/Image.gz"
-          cp -v "${OUT_DIR}/arch/arm64/boot/Image.gz" artifacts/
-          cp -v "${OUT_DIR}/arch/arm64/boot/Image" artifacts/ || true
-          cp -v "${OUT_DIR}/vmlinux" artifacts/ || true
-          cp -v "${OUT_DIR}/System.map" artifacts/ || true
-          cp -v "${OUT_DIR}/.config" artifacts/config || true
+          test -f out/arch/arm64/boot/Image.gz
+          cp -v out/arch/arm64/boot/Image.gz artifacts/
+          cp -v out/arch/arm64/boot/Image artifacts/ || true
+          cp -v out/vmlinux artifacts/ || true
+          cp -v out/System.map artifacts/ || true
+          cp -v out/.config artifacts/config || true
 
-          find "${OUT_DIR}/arch/arm64/boot/dts" -type f -name '*.dtb' \
+          find out/arch/arm64/boot/dts -type f -name '*.dtb' \
             -exec cp -v {} artifacts/ \; || true
 
           ls -lh artifacts
@@ -224,12 +257,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kernel-419-proton-${{ github.run_number }}
-          path: artifacts/
+          path: kernel-src/artifacts/
           if-no-files-found: error
 
       - name: Create GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: kernel-src/artifacts/*
           generate_release_notes: true
