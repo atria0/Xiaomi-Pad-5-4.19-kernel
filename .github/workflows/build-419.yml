@@ -182,18 +182,16 @@ jobs:
           make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
 
 
-      - name: Diagnose vdso
+      - name: Ensure vdso.lds.S exists
         working-directory: kernel-src
         run: |
           set -eux
-          echo "--- vdso dir ---"
-          ls -la arch/arm64/kernel/vdso/ || true
-          echo "--- vdso files tracked by git ---"
-          git ls-files arch/arm64/kernel/vdso/ || true
-          echo "--- grep vdso.lds in Makefile ---"
-          grep -n "vdso.lds" arch/arm64/kernel/vdso/Makefile || true
-          echo "--- grep vdso_prepare ---"
-          grep -n -A5 -B5 "vdso_prepare" arch/arm64/Makefile || true
+          if [ ! -f arch/arm64/kernel/vdso/vdso.lds.S ]; then
+           curl -L -o arch/arm64/kernel/vdso/vdso.lds.S \
+           https://raw.githubusercontent.com/aosp-mirror/kernel_common/android-4.19-stable/arch/arm64/kernel/vdso/vdso.lds.S
+          fi
+          ls -la arch/arm64/kernel/vdso/vdso.lds.S
+          chmod +x arch/arm64/kernel/vdso/gen_vdso_offsets.sh || true
           
       - name: Build Image.gz
         working-directory: kernel-src
