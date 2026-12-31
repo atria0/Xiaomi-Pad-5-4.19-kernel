@@ -182,16 +182,31 @@ jobs:
           make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
 
 
-      - name: Ensure vdso.lds.S exists
+      - name: Ensure vdso files from ACK 4.19
         working-directory: kernel-src
         run: |
           set -eux
-          if [ ! -f arch/arm64/kernel/vdso/vdso.lds.S ]; then
-           curl -L -o arch/arm64/kernel/vdso/vdso.lds.S \
-           https://raw.githubusercontent.com/aosp-mirror/kernel_common/android-4.19-stable/arch/arm64/kernel/vdso/vdso.lds.S
-          fi
-          ls -la arch/arm64/kernel/vdso/vdso.lds.S
+          BASE="https://raw.githubusercontent.com/aosp-mirror/kernel_common/android-4.19-stable"
+          for f in \
+            arch/arm64/kernel/vdso/Makefile \
+            arch/arm64/kernel/vdso/vdso.lds.S \
+            arch/arm64/kernel/vdso/note.S \
+            arch/arm64/kernel/vdso/vgettimeofday.c \
+            arch/arm64/kernel/vdso/gen_vdso_offsets.sh \
+            arch/arm64/kernel/vdso32/Makefile \
+            arch/arm64/kernel/vdso32/note.S \
+            arch/arm64/kernel/vdso32/vdso.lds.S \
+            arch/arm64/kernel/vdso32/vgettimeofday.c \
+            arch/arm64/kernel/vdso32/gen_vdso32_offsets.sh
+          do
+            if [ ! -f "$f" ]; then
+              mkdir -p "$(dirname "$f")"
+              curl -L -o "$f" "$BASE/$f" || true
+            fi
+          done
           chmod +x arch/arm64/kernel/vdso/gen_vdso_offsets.sh || true
+          chmod +x arch/arm64/kernel/vdso32/gen_vdso32_offsets.sh || true
+          ls -la arch/arm64/kernel/vdso arch/arm64/kernel/vdso32
           
       - name: Build Image.gz
         working-directory: kernel-src
