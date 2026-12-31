@@ -1,5 +1,4 @@
-
-name: Build 4.19 Kernel with Proton Clang (nabu)
+name: Build 4.19-1 Kernel with Proton Clang (nabu)
 
 on:
   workflow_dispatch:
@@ -109,36 +108,63 @@ jobs:
       - name: Sync missing files from ACK 4.19
         working-directory: kernel-src
         run: |
-          set -eux
+          set -eu
           ACK=/tmp/ack419
+          CONFLICTS=/tmp/sync-conflicts.txt
+          : > "$CONFLICTS"
 
           (cd "$ACK" && find . -type f -print0) | \
             while IFS= read -r -d '' f; do
-              if [ ! -f "$f" ]; then
+              if [ ! -e "$f" ] && [ ! -L "$f" ]; then
                 echo "$f"
               fi
             done > /tmp/missing-from-ack.txt
 
-          echo "缺失文件数: $(wc -l < /tmp/missing-from-ack.txt)"
-          head -100 /tmp/missing-from-ack.txt || true
-
           grep -v -E '(^|/)(\.git/|out/|\.tmp_|.*\.o$|.*\.ko$|.*\.so$|.*\.so\.dbg$|.*\.a$|.*\.cmd$|.*\.d$|.*\.mod\.c$|.*\.order$|.*\.symvers$|.*\.tmp$|.*\.lex\.c$|.*\.tab\.[ch]$|Module\.symvers$|modules\.order$|vmlinux|System\.map|\.config$|\.version$|include/config/|include/generated/|arch/arm64/include/generated/)' \
             /tmp/missing-from-ack.txt > /tmp/missing-src.txt || true
 
-          echo "过滤后需补的源码文件数: $(wc -l < /tmp/missing-src.txt)"
-          head -100 /tmp/missing-src.txt || true
-
+          synced=0
           while IFS= read -r f; do
-            mkdir -p "$(dirname "$f")"
+            [ -n "$f" ] || continue
+
+            if [ -e "$f" ] || [ -L "$f" ]; then
+              continue
+            fi
+
+            parent="$(dirname "$f")"
+            blocked=0
+            p="$parent"
+            while [ "$p" != "." ] && [ "$p" != "/" ]; do
+              if [ -e "$p" ] && [ ! -d "$p" ]; then
+                blocked=1
+                break
+              fi
+              p="$(dirname "$p")"
+            done
+            if [ "$blocked" = "1" ]; then
+              echo "BLOCKED: $f (parent $parent is not a directory)" >> "$CONFLICTS"
+              continue
+            fi
+
+            if [ -d "$f" ]; then
+              echo "SKIP_DIR: $f" >> "$CONFLICTS"
+              continue
+            fi
+
+            mkdir -p "$parent"
             cp -a "$ACK/$f" "$f"
+            synced=$((synced + 1))
           done < /tmp/missing-src.txt
 
           find scripts arch/arm64/kernel/vdso arch/arm64/kernel/vdso32 \
             -type f \( -name '*.sh' -o -name '*.py' -o -name '*.pl' \) \
             -exec chmod +x {} + 2>/dev/null || true
 
-          echo "补完后检查 vdso:"
-          ls -la arch/arm64/kernel/vdso arch/arm64/kernel/vdso32 || true
+          echo "synced $synced files"
+          if [ -s "$CONFLICTS" ]; then
+            echo "conflicts:"
+            cat "$CONFLICTS"
+          fi
 
       - name: Install build dependencies
         run: |
