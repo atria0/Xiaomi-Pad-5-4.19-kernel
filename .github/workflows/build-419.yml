@@ -1,0 +1,240 @@
+name: Build 4.19 Kernel with Proton Clang (nabu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      defconfig:
+        description: 'defconfig 文件名（位于 arch/arm64/configs/）'
+        required: true
+        default: 'nabu_defconfig'
+      proton_clang_repo:
+        description: 'Proton Clang 仓库地址'
+        required: true
+        default: 'https://github.com/kdrag0n/proton-clang.git'
+      proton_clang_ref:
+        description: 'Proton Clang 分支/标签/commit'
+        required: true
+        default: 'master'
+      extra_kcflags:
+        description: '额外 KCFLAGS，默认用 -Wno-error 兜底'
+        required: false
+        default: '-Wno-error'
+      localversion:
+        description: 'LOCALVERSION 后缀'
+        required: false
+        default: '-miui14-419'
+      use_llvm_ias:
+        description: '是否启用 LLVM 集成汇编器（4.19 建议先用 0）'
+        required: true
+        type: choice
+        default: '0'
+        options:
+          - '0'
+          - '1'
+      make_jobs:
+        description: '并行编译任务数，0 表示使用 nproc'
+        required: false
+        default: '0'
+  push:
+    branches:
+      - main
+      - miui14-port
+    paths:
+      - 'arch/arm64/**'
+      - 'drivers/**'
+      - 'include/**'
+      - 'kernel/**'
+      - 'Makefile'
+      - '.github/workflows/**'
+
+permissions:
+  contents: write
+
+env:
+  ARCH: arm64
+  OUT_DIR: out
+  DEFCONFIG: ${{ github.event.inputs.defconfig || 'nabu_defconfig' }}
+  PROTON_CLANG_REPO: ${{ github.event.inputs.proton_clang_repo || 'https://github.com/kdrag0n/proton-clang.git' }}
+  PROTON_CLANG_REF: ${{ github.event.inputs.proton_clang_ref || 'master' }}
+  EXTRA_KCFLAGS: ${{ github.event.inputs.extra_kcflags || '-Wno-error' }}
+  LOCALVERSION_SUFFIX: ${{ github.event.inputs.localversion || '-miui14-419' }}
+  USE_LLVM_IAS: ${{ github.event.inputs.use_llvm_ias || '0' }}
+  MAKE_JOBS: ${{ github.event.inputs.make_jobs || '0' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison flex libssl-dev libelf-dev \
+            zip unzip cpio python3 python3-pip \
+            git curl ca-certificates \
+            binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
+          # Proton Clang 在部分 runner 上可能依赖 libtinfo5；没有就忽略
+          sudo apt-get install -y libtinfo5 || true
+
+      - name: Cache Proton Clang
+        id: cache-proton
+        uses: actions/cache@v4
+        with:
+          path: proton-clang
+          key: proton-clang-${{ env.PROTON_CLANG_REF }}
+
+      - name: Clone Proton Clang
+        if: steps.cache-proton.outputs.cache-hit != 'true'
+        run: |
+          set -eux
+          rm -rf proton-clang
+          git clone --depth 1 "$PROTON_CLANG_REPO" proton-clang
+          cd proton-clang
+          if [ "$PROTON_CLANG_REF" != "master" ]; then
+            git fetch --depth 1 origin "$PROTON_CLANG_REF"
+            git checkout FETCH_HEAD
+          fi
+
+      - name: Add Proton Clang to PATH and verify
+        run: |
+          set -eux
+          echo "${GITHUB_WORKSPACE}/proton-clang/bin" >> "$GITHUB_PATH"
+          export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
+          which clang
+          clang --version
+          which ld.lld || true
+          ld.lld --version || true
+          echo "--- defconfigs ---"
+          ls -1 arch/arm64/configs/ | head -80
+
+      - name: Verify defconfig exists
+        run: |
+          set -eux
+          if [ ! -f "arch/arm64/configs/${DEFCONFIG}" ]; then
+            echo "ERROR: arch/arm64/configs/${DEFCONFIG} 不存在"
+            echo "可用的 defconfig："
+            ls -1 arch/arm64/configs/ || true
+            exit 1
+          fi
+
+      - name: Configure kernel
+        run: |
+          set -eux
+          export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
+
+          MAKE_ARGS=(
+            ARCH=arm64
+            O=${OUT_DIR}
+            CC=clang
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            HOSTCC=gcc
+            HOSTCXX=g++
+          )
+
+          if [ "${USE_LLVM_IAS}" = "1" ]; then
+            MAKE_ARGS+=(LLVM_IAS=1)
+          else
+            MAKE_ARGS+=(LLVM_IAS=0)
+          fi
+
+          make "${MAKE_ARGS[@]}" "${DEFCONFIG}"
+
+      - name: Build Image.gz
+        run: |
+          set -eux
+          export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
+
+          JOBS="${MAKE_JOBS}"
+          if [ "${JOBS}" = "0" ]; then
+            JOBS="$(nproc)"
+          fi
+
+          MAKE_ARGS=(
+            ARCH=arm64
+            O=${OUT_DIR}
+            CC=clang
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            HOSTCC=gcc
+            HOSTCXX=g++
+          )
+
+          if [ "${USE_LLVM_IAS}" = "1" ]; then
+            MAKE_ARGS+=(LLVM_IAS=1)
+          else
+            MAKE_ARGS+=(LLVM_IAS=0)
+          fi
+
+          make "${MAKE_ARGS[@]}" \
+            LOCALVERSION="${LOCALVERSION_SUFFIX}" \
+            KCFLAGS="${EXTRA_KCFLAGS}" \
+            -j"${JOBS}" \
+            Image.gz
+
+      - name: Build DTBs (optional, non-blocking)
+        run: |
+          set -eux
+          export PATH="${GITHUB_WORKSPACE}/proton-clang/bin:${PATH}"
+
+          JOBS="${MAKE_JOBS}"
+          if [ "${JOBS}" = "0" ]; then
+            JOBS="$(nproc)"
+          fi
+
+          MAKE_ARGS=(
+            ARCH=arm64
+            O=${OUT_DIR}
+            CC=clang
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            HOSTCC=gcc
+            HOSTCXX=g++
+          )
+
+          if [ "${USE_LLVM_IAS}" = "1" ]; then
+            MAKE_ARGS+=(LLVM_IAS=1)
+          else
+            MAKE_ARGS+=(LLVM_IAS=0)
+          fi
+
+          make "${MAKE_ARGS[@]}" -j"${JOBS}" dtbs || true
+
+      - name: Collect artifacts
+        run: |
+          set -eux
+          mkdir -p artifacts
+
+          test -f "${OUT_DIR}/arch/arm64/boot/Image.gz"
+          cp -v "${OUT_DIR}/arch/arm64/boot/Image.gz" artifacts/
+          cp -v "${OUT_DIR}/arch/arm64/boot/Image" artifacts/ || true
+          cp -v "${OUT_DIR}/vmlinux" artifacts/ || true
+          cp -v "${OUT_DIR}/System.map" artifacts/ || true
+          cp -v "${OUT_DIR}/.config" artifacts/config || true
+
+          find "${OUT_DIR}/arch/arm64/boot/dts" -type f -name '*.dtb' \
+            -exec cp -v {} artifacts/ \; || true
+
+          ls -lh artifacts
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-419-proton-${{ github.run_number }}
+          path: artifacts/
+          if-no-files-found: error
+
+      - name: Create GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
