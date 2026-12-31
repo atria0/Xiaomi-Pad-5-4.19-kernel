@@ -149,6 +149,14 @@ jobs:
             find . -maxdepth 6 -name '*defconfig*' | head -80 || true
           fi
 
+      - name: Fix script permissions
+        working-directory: kernel-src
+        run: |
+          set -eux
+          find scripts -type f -exec chmod +x {} +
+          find tools -type f -name '*.sh' -exec chmod +x {} + || true
+          ls -l scripts/gcc-version.sh scripts/clang-version.sh scripts/lld-version.sh scripts/gcc-plugin.sh || true
+
       - name: Configure kernel
         working-directory: kernel-src
         run: |
